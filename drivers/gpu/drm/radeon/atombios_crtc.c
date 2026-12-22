@@ -1102,6 +1102,12 @@ static void atombios_crtc_set_pll(struct drm_crtc *crtc, struct drm_display_mode
 	atombios_crtc_program_ss(rdev, ATOM_DISABLE, radeon_crtc->pll_id,
 				 radeon_crtc->crtc_id, &radeon_crtc->ss);
 
+	DRM_INFO("atombios_crtc_set_pll: crtc=%d pll=%d enc_mode=%d "
+	    "clock=%u adj=%u pll_clk=%u ref=%u fb=%u frac=%u post=%u bpc=%d\n",
+	    radeon_crtc->crtc_id, radeon_crtc->pll_id, encoder_mode,
+	    clock, radeon_crtc->adjusted_clock, pll_clock,
+	    ref_div, fb_div, frac_fb_div, post_div, radeon_crtc->bpc);
+
 	atombios_crtc_program_pll(crtc, radeon_crtc->crtc_id, radeon_crtc->pll_id,
 				  encoder_mode, radeon_encoder->encoder_id, clock,
 				  ref_div, fb_div, frac_fb_div, post_div,

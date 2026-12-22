@@ -33,6 +33,7 @@
 #include <acpi/video.h>
 
 #include "radeon.h"
+#include "ps4_bridge.h"
 #include "radeon_atombios.h"
 #include "radeon_legacy_encoders.h"
 #include "atom.h"
@@ -209,6 +210,7 @@ static void radeon_encoder_add_backlight(struct radeon_encoder *radeon_encoder,
 void
 radeon_link_encoder_connector(struct drm_device *dev)
 {
+	struct radeon_device *rdev = dev->dev_private;
 	struct drm_connector *connector;
 	struct radeon_connector *radeon_connector;
 	struct drm_encoder *encoder;
@@ -220,6 +222,8 @@ radeon_link_encoder_connector(struct drm_device *dev)
 		list_for_each_entry(encoder, &dev->mode_config.encoder_list, head) {
 			radeon_encoder = to_radeon_encoder(encoder);
 			if (radeon_encoder->devices & radeon_connector->devices) {
+				if (rdev->family == CHIP_LIVERPOOL)
+					mn86471a_bridge_register(connector, encoder);
 				drm_connector_attach_encoder(connector, encoder);
 				if (radeon_encoder->devices & (ATOM_DEVICE_LCD_SUPPORT))
 					radeon_encoder_add_backlight(radeon_encoder, connector);

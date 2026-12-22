@@ -98,6 +98,7 @@ enum radeon_family {
 	CHIP_KABINI,
 	CHIP_HAWAII,
 	CHIP_MULLINS,
+	CHIP_LIVERPOOL,
 	CHIP_LAST,
 };
 

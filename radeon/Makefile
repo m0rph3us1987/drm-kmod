@@ -72,6 +72,7 @@ SRCS=	atom.c \
 	radeon_object.c \
 	radeon_pm.c \
 	radeon_prime.c \
+	ps4_bridge.c \
 	radeon_ring.c \
 	radeon_sa.c \
 	radeon_semaphore.c \

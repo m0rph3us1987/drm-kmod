@@ -138,11 +138,16 @@ int drm_gem_object_init_with_mnt(struct drm_device *dev,
 
 	drm_gem_private_object_init(dev, obj, size);
 
+	/* LinuxKPI shmem has one mount and no mount-specific setup. */
+#ifdef __FreeBSD__
+	filp = shmem_file_setup("drm mm object", size, VM_NORESERVE);
+#else
 	if (gemfs)
 		filp = shmem_file_setup_with_mnt(gemfs, "drm mm object", size,
 						 VM_NORESERVE);
 	else
 		filp = shmem_file_setup("drm mm object", size, VM_NORESERVE);
+#endif
 
 	if (IS_ERR(filp))
 		return PTR_ERR(filp);

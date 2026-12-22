@@ -281,6 +281,8 @@ int radeon_audio_init(struct radeon_device *rdev)
 	/* disable audio.  it will be set up later */
 	for (i = 0; i < rdev->audio.num_pins; i++)
 		radeon_audio_enable(rdev, &rdev->audio.pin[i], 0);
+	if (rdev->family == CHIP_LIVERPOOL && rdev->audio.num_pins > 2)
+		radeon_audio_enable(rdev, &rdev->audio.pin[2], 0xf);
 
 	return 0;
 }

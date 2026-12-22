@@ -559,7 +559,7 @@ static int drm_validate_value_string(const char *value, size_t len)
 	int i;
 
 	for (i = 0; i < len; i++) {
-		if (!isascii(value[i]) || !isgraph(value[i]))
+		if (value[i] < '!' || value[i] > '~')
 			return -EINVAL;
 	}
 	return 0;

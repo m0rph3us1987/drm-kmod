@@ -39,6 +39,7 @@
 #include "atom.h"
 #include "radeon_atombios.h"
 #include "radeon.h"
+#include "ps4_bridge.h"
 #include "radeon_asic.h"
 #include "radeon_audio.h"
 
@@ -229,13 +230,8 @@ void radeon_atom_backlight_init(struct radeon_encoder *radeon_encoder,
 	props.type = BACKLIGHT_RAW;
 	snprintf(bl_name, sizeof(bl_name),
 		 "radeon_bl%d", dev->primary->index);
-#ifdef __linux__
 	bd = backlight_device_register(bl_name, drm_connector->kdev,
 				       pdata, &radeon_atom_backlight_ops, &props);
-#elif defined(__FreeBSD__)
-	bd = backlight_device_register(bl_name, drm_connector->dev->dev,
-				       pdata, &radeon_atom_backlight_ops, &props);
-#endif
 	if (IS_ERR(bd)) {
 		DRM_ERROR("Backlight registration failed\n");
 		goto error;
@@ -685,7 +681,8 @@ atombios_get_encoder_mode(struct drm_encoder *encoder)
 	struct radeon_connector_atom_dig *dig_connector;
 
 	/* dp bridges are always DP */
-	if (radeon_encoder_get_dp_bridge_encoder_id(encoder) != ENCODER_OBJECT_ID_NONE)
+	if (radeon_encoder_get_dp_bridge_encoder_id(encoder) != ENCODER_OBJECT_ID_NONE ||
+	    rdev->family == CHIP_LIVERPOOL)
 		return ATOM_ENCODER_MODE_DP;
 
 	/* DVO is always DVO */
@@ -1774,6 +1771,8 @@ radeon_atom_encoder_dpms(struct drm_encoder *encoder, int mode)
 	struct radeon_device *rdev = dev->dev_private;
 	struct radeon_encoder *radeon_encoder = to_radeon_encoder(encoder);
 	int encoder_mode = atombios_get_encoder_mode(encoder);
+	if (rdev->family == CHIP_LIVERPOOL && mode != DRM_MODE_DPMS_ON)
+		mn86471a_legacy_disable(encoder, mode);
 
 	DRM_DEBUG_KMS("encoder dpms %d to mode %d, devices %08x, active_devices %08x\n",
 		  radeon_encoder->encoder_id, mode, radeon_encoder->devices,
@@ -2274,6 +2273,8 @@ radeon_atom_encoder_mode_set(struct drm_encoder *encoder,
 	    ((encoder_mode == ATOM_ENCODER_MODE_HDMI) ||
 	     ENCODER_MODE_IS_DP(encoder_mode)))
 		radeon_audio_mode_set(encoder, adjusted_mode);
+	if (rdev->family == CHIP_LIVERPOOL)
+		mn86471a_legacy_mode_set(encoder, mode, adjusted_mode);
 }
 
 static bool
@@ -2480,8 +2481,13 @@ static void radeon_atom_encoder_prepare(struct drm_encoder *encoder)
 
 static void radeon_atom_encoder_commit(struct drm_encoder *encoder)
 {
+	struct radeon_device *rdev = encoder->dev->dev_private;
+	if (rdev->family == CHIP_LIVERPOOL)
+		mn86471a_legacy_pre_enable(encoder);
 	/* need to call this here as we need the crtc set up */
 	radeon_atom_encoder_dpms(encoder, DRM_MODE_DPMS_ON);
+	if (rdev->family == CHIP_LIVERPOOL)
+		mn86471a_legacy_enable(encoder);
 	radeon_atom_output_lock(encoder, false);
 }
 

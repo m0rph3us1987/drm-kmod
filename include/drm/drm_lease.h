@@ -6,6 +6,7 @@
 #include <linux/types.h>
 
 #include <drm/drm_device.h>
+#include <drm/drm_file.h>
 
 struct drm_master;
 

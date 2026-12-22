@@ -2631,6 +2631,7 @@ int radeon_asic_init(struct radeon_device *rdev)
 	case CHIP_KAVERI:
 	case CHIP_KABINI:
 	case CHIP_MULLINS:
+	case CHIP_LIVERPOOL:
 		rdev->asic = &kv_asic;
 		/* set num crtcs */
 		if (rdev->family == CHIP_KAVERI) {
@@ -2688,8 +2689,11 @@ int radeon_asic_init(struct radeon_device *rdev)
 				RADEON_PG_SUPPORT_RLC_SMU_HS |
 				RADEON_PG_SUPPORT_SAMU;*/
 		}
-		rdev->has_uvd = true;
-		rdev->has_vce = true;
+		rdev->has_uvd = rdev->family != CHIP_LIVERPOOL;
+		rdev->has_vce = rdev->family != CHIP_LIVERPOOL;
+		if (rdev->family == CHIP_LIVERPOOL)
+			rdev->cg_flags &= ~(RADEON_CG_SUPPORT_VCE_MGCG |
+			    RADEON_CG_SUPPORT_UVD_MGCG);
 		break;
 	default:
 		/* FIXME: not supported yet */

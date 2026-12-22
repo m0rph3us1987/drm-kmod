@@ -31,6 +31,7 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/radeon_drm.h>
 #include "radeon.h"
+#include "ps4_bridge.h"
 #include "radeon_audio.h"
 #include "atom.h"
 
@@ -1807,6 +1808,22 @@ static const struct drm_connector_funcs radeon_dp_connector_funcs = {
 	.late_register = radeon_connector_late_register,
 };
 
+static const struct drm_connector_helper_funcs radeon_ps4_connector_helper_funcs = {
+	.get_modes = mn86471a_get_modes,
+	.mode_valid = mn86471a_mode_valid,
+	.best_encoder = radeon_dvi_encoder,
+};
+
+static const struct drm_connector_funcs radeon_ps4_connector_funcs = {
+	.dpms = drm_helper_connector_dpms,
+	.detect = mn86471a_detect,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.early_unregister = radeon_connector_unregister,
+	.destroy = radeon_connector_destroy,
+	.force = radeon_dvi_force,
+	.late_register = radeon_connector_late_register,
+};
+
 static const struct drm_connector_funcs radeon_edp_connector_funcs = {
 	.dpms = drm_helper_connector_dpms,
 	.detect = radeon_dp_detect,
@@ -1900,6 +1917,14 @@ radeon_add_atom_connector(struct drm_device *dev,
 	radeon_connector = kzalloc(sizeof(struct radeon_connector), GFP_KERNEL);
 	if (!radeon_connector)
 		return;
+	if (rdev->family == CHIP_LIVERPOOL) {
+		if (connector_type != DRM_MODE_CONNECTOR_DisplayPort) {
+			kfree(radeon_connector);
+			return;
+		}
+		connector_type = DRM_MODE_CONNECTOR_HDMIA;
+		is_dp_bridge = true;
+	}
 
 	connector = &radeon_connector->base;
 
@@ -1936,10 +1961,12 @@ radeon_add_atom_connector(struct drm_device *dev,
 		case DRM_MODE_CONNECTOR_DVIA:
 		default:
 			drm_connector_init_with_ddc(dev, &radeon_connector->base,
-						    &radeon_dp_connector_funcs,
-						    connector_type,
-						    ddc);
+						    rdev->family == CHIP_LIVERPOOL ?
+						    &radeon_ps4_connector_funcs : &radeon_dp_connector_funcs,
+						    connector_type, ddc);
 			drm_connector_helper_add(&radeon_connector->base,
+						 rdev->family == CHIP_LIVERPOOL ?
+						 &radeon_ps4_connector_helper_funcs :
 						 &radeon_dp_connector_helper_funcs);
 			connector->interlace_allowed = true;
 			connector->doublescan_allowed = true;
@@ -1961,10 +1988,14 @@ radeon_add_atom_connector(struct drm_device *dev,
 		case DRM_MODE_CONNECTOR_HDMIB:
 		case DRM_MODE_CONNECTOR_DisplayPort:
 			drm_connector_init_with_ddc(dev, &radeon_connector->base,
+						    rdev->family == CHIP_LIVERPOOL ?
+						    &radeon_ps4_connector_funcs :
 						    &radeon_dp_connector_funcs,
 						    connector_type,
 						    ddc);
 			drm_connector_helper_add(&radeon_connector->base,
+						 rdev->family == CHIP_LIVERPOOL ?
+						 &radeon_ps4_connector_helper_funcs :
 						 &radeon_dp_connector_helper_funcs);
 			drm_object_attach_property(&radeon_connector->base.base,
 						      rdev->mode_info.underscan_property,

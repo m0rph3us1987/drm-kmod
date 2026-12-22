@@ -841,13 +841,17 @@ void radeon_dp_link_train(struct drm_encoder *encoder,
 	dp_info.dp_clock = dig_connector->dp_clock;
 	dp_info.aux = &radeon_connector->ddc_bus->aux;
 
-	if (radeon_dp_link_train_init(&dp_info))
-		goto done;
-	if (radeon_dp_link_train_cr(&dp_info))
-		goto done;
-	if (radeon_dp_link_train_ce(&dp_info))
-		goto done;
-done:
-	if (radeon_dp_link_train_finish(&dp_info))
-		return;
+	{
+		int r1, r2 = -1, r3 = -1, r4;
+		r1 = radeon_dp_link_train_init(&dp_info);
+		if (r1 == 0)
+			r2 = radeon_dp_link_train_cr(&dp_info);
+		if (r1 == 0 && r2 == 0)
+			r3 = radeon_dp_link_train_ce(&dp_info);
+		r4 = radeon_dp_link_train_finish(&dp_info);
+		DRM_INFO("radeon_dp_link_train: lanes=%d clock=%d "
+		    "init=%d cr=%d ce=%d fin=%d\n",
+		    dp_info.dp_lane_count, dp_info.dp_clock,
+		    r1, r2, r3, r4);
+	}
 }
