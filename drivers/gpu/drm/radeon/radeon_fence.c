@@ -978,12 +978,18 @@ static int radeon_debugfs_fence_info_show(struct seq_file *m, void *data)
 static int radeon_debugfs_gpu_reset(void *data, u64 *val)
 {
 	struct radeon_device *rdev = (struct radeon_device *)data;
+	int r;
 
 	down_read(&rdev->exclusive_lock);
 	*val = rdev->needs_reset;
 	rdev->needs_reset = true;
 	wake_up_all(&rdev->fence_queue);
 	up_read(&rdev->exclusive_lock);
+	if (rdev->family == CHIP_LIVERPOOL && radeon_ps4_reset) {
+		r = radeon_gpu_reset(rdev);
+		if (r)
+			return r;
+	}
 
 	return 0;
 }

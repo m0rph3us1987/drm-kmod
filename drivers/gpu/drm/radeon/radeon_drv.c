@@ -147,6 +147,7 @@ int radeon_runtime_pm = -1;
 int radeon_hard_reset;
 int radeon_vm_size = 8;
 int radeon_vm_block_size = -1;
+int radeon_ps4_reset;
 int radeon_deep_color;
 int radeon_use_pflipirq = 2;
 int radeon_bapm = -1;
@@ -226,6 +227,9 @@ module_param_named(vm_size, radeon_vm_size, int, 0444);
 
 MODULE_PARM_DESC(vm_block_size, "VM page table size in bits (default depending on vm_size)");
 module_param_named(vm_block_size, radeon_vm_block_size, int, 0444);
+
+MODULE_PARM_DESC(ps4_reset, "Allow Liverpool GPU reset (manual testing only)");
+module_param_named(ps4_reset, radeon_ps4_reset, int, 0644);
 
 MODULE_PARM_DESC(deep_color, "Deep Color support (1 = enable, 0 = disable (default))");
 module_param_named(deep_color, radeon_deep_color, int, 0444);

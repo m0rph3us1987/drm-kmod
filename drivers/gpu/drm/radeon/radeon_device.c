@@ -1786,14 +1786,16 @@ int radeon_gpu_reset(struct radeon_device *rdev)
 	atomic_inc(&rdev->gpu_reset_counter);
 
 	/*
-	 * The PS4 GPU cannot be reset from the driver: the reset needs the
-	 * suspend path, which the PS4 specific DPM code does not support
-	 * (it used to panic the kernel).  Force the fences to complete and
-	 * leave the GPU alone instead.
+	 * Keep Liverpool resets disabled until explicitly requested. The
+	 * default DPM path has failed during initialization on this machine;
+	 * a reset test must boot with DPM disabled.
 	 */
-	if (rdev->family == CHIP_LIVERPOOL) {
+	if (rdev->family == CHIP_LIVERPOOL &&
+	    (!radeon_ps4_reset || rdev->pm.pm_method == PM_METHOD_DPM)) {
 		dev_err(rdev->dev,
-			"GPU reset is not supported on this ASIC, skipping\n");
+			"Liverpool GPU reset disabled (ps4_reset=%d, DPM=%d)\n",
+			radeon_ps4_reset,
+			rdev->pm.pm_method == PM_METHOD_DPM);
 		for (i = 0; i < RADEON_NUM_RINGS; ++i)
 			radeon_fence_driver_force_completion(rdev, i);
 		up_write(&rdev->exclusive_lock);
@@ -1817,7 +1819,7 @@ int radeon_gpu_reset(struct radeon_device *rdev)
 	r = radeon_asic_reset(rdev);
 	if (!r) {
 		dev_info(rdev->dev, "GPU reset succeeded, trying to resume\n");
-		radeon_resume(rdev);
+		r = radeon_resume(rdev);
 	}
 
 	radeon_restore_bios_scratch_regs(rdev);
