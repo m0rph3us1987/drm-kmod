@@ -27,6 +27,7 @@
 #include <drm/drm_print.h>
 
 #include "ps4_bridge.h"
+#include "radeon.h"
 #include "radeon_mode.h"
 #include "ObjectID.h"
 
@@ -92,6 +93,7 @@
 
 #define INFENA 0x7203
 # define INFENA_AVIEN BIT(6)
+# define INFENA_AUDIEN BIT(4)
 
 #define AKESTA 0x7a84
 # define AKESTA_BUSY BIT(0)
@@ -102,6 +104,52 @@
 # define HDCPEN_NONE 0x00
 # define HDCPEN_ENC_EN 0x03
 # define HDCPEN_ENC_DIS 0x05
+
+/* Liverpool DCE8 audio: Azalia endpoints, audio DTO, AFMT and DP SEC */
+#define PS4_DENTIST_DISPCLK_CNTL	0x0490
+#define PS4_DCCG_AUDIO_DTO_SOURCE	0x05ac
+# define PS4_DCCG_AUDIO_DTO_SEL		BIT(4)
+#define PS4_DCE8_DCCG_AUDIO_DTO1_PHASE	0x05b8
+#define PS4_DCE8_DCCG_AUDIO_DTO1_MODULE	0x05bc
+#define PS4_AZ_F0_CODEC_ENDPOINT_INDEX	0x5e00
+#define PS4_AZ_F0_CODEC_ENDPOINT_DATA	0x5e04
+# define PS4_AZ_PIN_STRIDE		0x18
+# define PS4_AZ_ENDPOINT_REG_WRITE_EN	BIT(8)
+# define PS4_AZ_PIN_CHANNEL_SPEAKER	0x25
+#  define PS4_AZ_HDMI_CONNECTION	BIT(16)
+#  define PS4_AZ_DP_CONNECTION		BIT(17)
+# define PS4_AZ_PIN_AUDIO_DESCRIPTOR0	0x28
+# define PS4_AZ_PIN_RESPONSE_LIPSYNC	0x37
+# define PS4_AZ_PIN_HOT_PLUG_CONTROL	0x54
+#  define PS4_AZ_AUDIO_ENABLED		BIT(31)
+# define PS4_AZ_PIN_CONFIG_DEFAULT	0x56
+#define PS4_AZ_LVP_AUDIO_EN0		0x13404
+#define PS4_AZ_LVP_AUDIO_EN1		0x1340c
+
+#define PS4_HDMI_AUDIO_PACKET_CONTROL	0x7038
+# define PS4_HDMI_AUDIO_DELAY_EN(x)	(((x) & 3u) << 4)
+# define PS4_HDMI_AUDIO_PACKETS_PER_LINE(x) (((x) & 0x1fu) << 16)
+#define PS4_AFMT_AUDIO_PACKET_CONTROL2	0x705c
+# define PS4_AFMT_AUDIO_CHANNEL_ENABLE(x) (((x) & 0xffu) << 8)
+#define PS4_AFMT_60958_0		0x7104
+# define PS4_AFMT_60958_CS_CHANNEL_L(x)	(((x) & 0xfu) << 20)
+#define PS4_AFMT_60958_1		0x7108
+# define PS4_AFMT_60958_CS_CHANNEL_R(x)	(((x) & 0xfu) << 20)
+#define PS4_AFMT_60958_2		0x7120
+#define PS4_AFMT_AUDIO_PACKET_CONTROL	0x712c
+# define PS4_AFMT_AUDIO_SAMPLE_SEND	BIT(0)
+# define PS4_AFMT_RESET_FIFO_WHEN_AUDIO_DIS BIT(11)
+# define PS4_AFMT_60958_CS_UPDATE	BIT(26)
+#define PS4_AFMT_INFOFRAME_CONTROL0	0x7134
+# define PS4_AFMT_AUDIO_INFO_UPDATE	BIT(7)
+#define PS4_AFMT_AUDIO_SRC_CONTROL	0x713c
+#define PS4_DP_SEC_CNTL			0x7280
+# define PS4_DP_SEC_STREAM_ENABLE	BIT(0)
+# define PS4_DP_SEC_ASP_ENABLE		BIT(4)
+# define PS4_DP_SEC_ATP_ENABLE		BIT(8)
+# define PS4_DP_SEC_AIP_ENABLE		BIT(12)
+#define PS4_DP_SEC_TIMESTAMP		0x72a4
+# define PS4_DP_SEC_TIMESTAMP_MODE(x)	(((x) & 3u) << 0)
 
 
 struct i2c_cmd_hdr {
@@ -238,16 +286,23 @@ static void cq_mask(struct i2c_cmdqueue *q, u16 addr, u8 value, u8 mask)
 	*q->p++ = mask;
 }
 
-#if 0
 static void cq_delay(struct i2c_cmdqueue *q, u16 time)
 {
 	cq_cmd(q, CMD_DELAY);
 	*q->p++ = 0;
 	*q->p++ = time & 0xff;
-	*q->p++ = time>>8;
+	*q->p++ = time >> 8;
 	*q->p++ = 0;
 }
-#endif
+
+static void cq_icc_audio_ctrl(struct i2c_cmdqueue *q, u16 addr, u8 value)
+{
+	cq_cmd(q, 2, 1);
+	*q->p++ = 1;
+	*q->p++ = addr >> 8;
+	*q->p++ = addr & 0xff;
+	*q->p++ = value;
+}
 
 static void cq_wait_set(struct i2c_cmdqueue *q, u16 addr, u8 mask)
 {
@@ -271,6 +326,142 @@ static inline struct mn86471a_bridge *
 		bridge_to_mn86471a(struct drm_bridge *bridge)
 {
 	return container_of(bridge, struct mn86471a_bridge, bridge);
+}
+
+static void
+ps4_az_wreg(struct radeon_device *rdev, int pin, uint32_t reg, uint32_t val)
+{
+	uint32_t off = (uint32_t)pin * PS4_AZ_PIN_STRIDE;
+	unsigned long flags;
+
+	spin_lock_irqsave(&rdev->end_idx_lock, flags);
+	WREG32(PS4_AZ_F0_CODEC_ENDPOINT_INDEX + off,
+	    PS4_AZ_ENDPOINT_REG_WRITE_EN | (reg & 0xffu));
+	WREG32(PS4_AZ_F0_CODEC_ENDPOINT_DATA + off, val);
+	spin_unlock_irqrestore(&rdev->end_idx_lock, flags);
+}
+
+static uint32_t
+ps4_decode_dfs_div(uint32_t div)
+{
+	if (div >= 8 && div < 64)
+		return ((div - 8) * 25 + 200);
+	if (div >= 64 && div < 96)
+		return ((div - 64) * 50 + 1600);
+	if (div >= 96 && div < 128)
+		return ((div - 96) * 100 + 3200);
+	return 0;
+}
+
+static void
+ps4_dce8_audio_init(struct drm_encoder *encoder)
+{
+	struct radeon_device *rdev = encoder->dev->dev_private;
+	struct radeon_crtc *radeon_crtc;
+	uint32_t off = 0, crtc_id = 0;
+	uint32_t dentist, raw_div, dfs_div, dto_mod, pkt_ctl;
+
+	if (encoder->crtc) {
+		radeon_crtc = to_radeon_crtc(encoder->crtc);
+		off = radeon_crtc->crtc_offset;
+		crtc_id = radeon_crtc->crtc_id;
+	}
+
+	WREG32(PS4_AZ_LVP_AUDIO_EN0, 1);
+	WREG32(PS4_AZ_LVP_AUDIO_EN1, 1);
+
+	ps4_az_wreg(rdev, 0, PS4_AZ_PIN_CONFIG_DEFAULT, 0x185600f0u);
+	ps4_az_wreg(rdev, 0, PS4_AZ_PIN_CHANNEL_SPEAKER,
+	    PS4_AZ_DP_CONNECTION | PS4_AZ_HDMI_CONNECTION | 0x05u);
+	ps4_az_wreg(rdev, 0, PS4_AZ_PIN_AUDIO_DESCRIPTOR0, 0x7f077f07u);
+	ps4_az_wreg(rdev, 0, PS4_AZ_PIN_RESPONSE_LIPSYNC, 0);
+	ps4_az_wreg(rdev, 0, PS4_AZ_PIN_HOT_PLUG_CONTROL, PS4_AZ_AUDIO_ENABLED);
+
+	ps4_az_wreg(rdev, 1, PS4_AZ_PIN_CONFIG_DEFAULT, 0x500000f0u);
+	ps4_az_wreg(rdev, 1, PS4_AZ_PIN_HOT_PLUG_CONTROL, 0);
+
+	ps4_az_wreg(rdev, 2, PS4_AZ_PIN_CONFIG_DEFAULT, 0x014510f0u);
+	ps4_az_wreg(rdev, 2, PS4_AZ_PIN_HOT_PLUG_CONTROL, PS4_AZ_AUDIO_ENABLED);
+
+	dentist = RREG32(PS4_DENTIST_DISPCLK_CNTL);
+	raw_div = (dentist >> 24) & 0x7fu;
+	dfs_div = ps4_decode_dfs_div(raw_div);
+	/*
+	 * Liverpool's effective audio DTO source differs from the generic
+	 * 3.6 GHz DCE8 fallback.  At divider 550, 580410 gives DP audio
+	 * M/N = 4972/32768 on a 162 MHz link (48 kHz PCM); the generic
+	 * value 654545 gave M = 4408 and audible crackle.
+	 */
+	dto_mod = dfs_div ? (uint32_t)(319225500ULL / dfs_div) : 580410u;
+
+	WREG32(PS4_DCCG_AUDIO_DTO_SOURCE,
+	    PS4_DCCG_AUDIO_DTO_SEL | (crtc_id & 0x7u));
+	WREG32(PS4_DCE8_DCCG_AUDIO_DTO1_PHASE, 24000u);
+	WREG32(PS4_DCE8_DCCG_AUDIO_DTO1_MODULE, dto_mod);
+
+	WREG32(PS4_AFMT_AUDIO_SRC_CONTROL + off, 0);
+	WREG32(PS4_AFMT_INFOFRAME_CONTROL0 + off, PS4_AFMT_AUDIO_INFO_UPDATE);
+	WREG32(PS4_AFMT_60958_0 + off, PS4_AFMT_60958_CS_CHANNEL_L(1));
+	WREG32(PS4_AFMT_60958_1 + off, PS4_AFMT_60958_CS_CHANNEL_R(2));
+	WREG32(PS4_AFMT_60958_2 + off,
+	    (3u << 0) | (4u << 4) | (5u << 8) |
+	    (6u << 12) | (7u << 16) | (8u << 20));
+	WREG32(PS4_AFMT_AUDIO_PACKET_CONTROL2 + off,
+	    PS4_AFMT_AUDIO_CHANNEL_ENABLE(0xff));
+	WREG32(PS4_HDMI_AUDIO_PACKET_CONTROL + off,
+	    PS4_HDMI_AUDIO_DELAY_EN(1) | PS4_HDMI_AUDIO_PACKETS_PER_LINE(3));
+
+	pkt_ctl = RREG32(PS4_AFMT_AUDIO_PACKET_CONTROL + off);
+	pkt_ctl |= PS4_AFMT_RESET_FIFO_WHEN_AUDIO_DIS |
+	    PS4_AFMT_60958_CS_UPDATE | PS4_AFMT_AUDIO_SAMPLE_SEND;
+	WREG32(PS4_AFMT_AUDIO_PACKET_CONTROL + off, pkt_ctl);
+
+	WREG32(PS4_DP_SEC_TIMESTAMP + off, PS4_DP_SEC_TIMESTAMP_MODE(1));
+	WREG32(PS4_DP_SEC_CNTL + off,
+	    PS4_DP_SEC_STREAM_ENABLE | PS4_DP_SEC_ASP_ENABLE |
+	    PS4_DP_SEC_ATP_ENABLE | PS4_DP_SEC_AIP_ENABLE);
+
+	DRM_INFO("PS4 DCE8 audio configured: CRTC%u DTO1=24000/%u DP_SEC=0x%08x\n",
+	    crtc_id, dto_mod, RREG32(PS4_DP_SEC_CNTL + off));
+}
+
+static void
+mn86471a_enable_audio(struct mn86471a_bridge *mn_bridge)
+{
+	cq_init(&mn_bridge->cq, 4);
+
+	cq_writereg(&mn_bridge->cq, 0x70b3, 0x00);
+	cq_writereg(&mn_bridge->cq, 0x70b7, 0x0b);
+	cq_writereg(&mn_bridge->cq, 0x70b8, 0x24);
+	cq_mask(&mn_bridge->cq, 0x70b9, 0x60, 0x60);
+	cq_mask(&mn_bridge->cq, 0x70b6, 0x02, 0x0f);
+	cq_mask(&mn_bridge->cq, 0x70ba, 0x40, 0x70);
+	cq_mask(&mn_bridge->cq, 0x70b2, 0x20, 0xe0);
+	cq_mask(&mn_bridge->cq, 0x7257, 0x00, 0xff);
+	cq_mask(&mn_bridge->cq, 0x70b0, 0x01, 0x21);
+	cq_mask(&mn_bridge->cq, 0x70ba, 0x00, 0x88);
+	cq_mask(&mn_bridge->cq, 0x70b9, 0x01, 0x01);
+	cq_icc_audio_ctrl(&mn_bridge->cq, 0x7ed8, 0x01);
+	cq_mask(&mn_bridge->cq, 0x70b4, 0x00, 0x3e);
+	cq_writereg(&mn_bridge->cq, 0x70b5, 0x79);
+	cq_writereg(&mn_bridge->cq, 0x70ab, 0x00);
+	cq_mask(&mn_bridge->cq, 0x70b6, 0x02, 0x3f);
+	cq_mask(&mn_bridge->cq, 0x70b7, 0x0b, 0x0f);
+	cq_writereg(&mn_bridge->cq, 0x70ac, 0x00);
+	cq_writereg(&mn_bridge->cq, 0x70bd, 0x00);
+	cq_writereg(&mn_bridge->cq, 0x7204, 0x10);
+	cq_writereg(&mn_bridge->cq, UPDCTRL,
+	    UPDCTRL_ALLUPD | UPDCTRL_AUDIUPD | UPDCTRL_AUDUPD);
+	cq_wait_set(&mn_bridge->cq, 0x7096, 0x80);
+	cq_writereg(&mn_bridge->cq, 0x7096, 0xff);
+	cq_mask(&mn_bridge->cq, INFENA, INFENA_AUDIEN, INFENA_AUDIEN);
+	cq_delay(&mn_bridge->cq, 0x1e);
+	cq_writereg(&mn_bridge->cq, 0x70b1, 0xc0);
+	cq_mask(&mn_bridge->cq, TSRST, TSRST_FIFOSRST, TSRST_FIFOSRST);
+	cq_mask(&mn_bridge->cq, 0x70b1, 0x40, 0x40);
+
+	if (cq_exec(&mn_bridge->cq) < 0)
+		DRM_ERROR("MN86471A: enable audio failed\n");
 }
 
 static void mn86471a_mode_set(struct drm_bridge *bridge,
@@ -453,6 +644,8 @@ static void mn86471a_enable(struct drm_bridge *bridge)
 			INFENA, 0x761e, 0x761f, 0x7669
 		};
 		u8 v[8] = {0};
+
+		mn86471a_enable_audio(mn_bridge);
 		for (int i = 0; i < 8; i++) {
 			cq_init(&mn_bridge->cq, 4);
 			cq_read(&mn_bridge->cq, addrs[i], 1);
@@ -559,7 +752,9 @@ mn86471a_watchdog(void *arg)
 		 * output itself matters.
 		 */
 		drifted = (v[1] != 0x01) || (v[2] != 0x21) ||
-		    ((v[3] & 0x0f) != 0) || ((v[4] & INFENA_AVIEN) == 0);
+		    ((v[3] & 0x0f) != 0) ||
+		    ((v[4] & (INFENA_AVIEN | INFENA_AUDIEN)) !=
+		    (INFENA_AVIEN | INFENA_AUDIEN));
 
 		/* Do not hammer the bridge: one retry per second is enough. */
 		microtime(&tv);
@@ -580,9 +775,11 @@ mn86471a_watchdog(void *arg)
 			mutex_lock(&mn_bridge->mutex);
 			cq_init(&mn_bridge->cq, 4);
 			cq_writereg(&mn_bridge->cq, VMUTECNT, VMUTECNT_LINEWIDTH_90);
-			cq_writereg(&mn_bridge->cq, INFENA, INFENA_AVIEN);
+			cq_writereg(&mn_bridge->cq, INFENA,
+			    INFENA_AVIEN | INFENA_AUDIEN);
 			cq_writereg(&mn_bridge->cq, 0x7020, 0x21);
 			cq_exec(&mn_bridge->cq);
+			mn86471a_enable_audio(mn_bridge);
 			mutex_unlock(&mn_bridge->mutex);
 
 			mn_bridge->watchdog_fastfails++;
@@ -736,6 +933,7 @@ mn86471a_legacy_enable(struct drm_encoder *encoder)
 {
 	if (!mn86471a_owns(encoder))
 		return;
+	ps4_dce8_audio_init(encoder);
 	mn86471a_enable(&g_bridge.bridge);
 }
 
