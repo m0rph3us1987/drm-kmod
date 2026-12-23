@@ -983,6 +983,10 @@ static void kv_update_current_ps(struct radeon_device *rdev,
 	struct kv_ps *new_ps = kv_get_ps(rps);
 	struct kv_power_info *pi = kv_get_pi(rdev);
 
+	/* The boot PS has no private state; do not dereference it. */
+	if (new_ps == NULL)
+		return;
+
 	pi->current_rps = *rps;
 	pi->current_ps = *new_ps;
 	pi->current_rps.ps_priv = &pi->current_ps;
@@ -993,6 +997,9 @@ static void kv_update_requested_ps(struct radeon_device *rdev,
 {
 	struct kv_ps *new_ps = kv_get_ps(rps);
 	struct kv_power_info *pi = kv_get_pi(rdev);
+
+	if (new_ps == NULL)
+		return;
 
 	pi->requested_rps = *rps;
 	pi->requested_ps = *new_ps;

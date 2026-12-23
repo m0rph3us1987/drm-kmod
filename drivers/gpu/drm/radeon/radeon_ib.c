@@ -266,6 +266,14 @@ int radeon_ib_ring_tests(struct radeon_device *rdev)
 		if (!ring->ready)
 			continue;
 
+		/*
+		 * On the PS4 (Liverpool) the IB tests fault the GPU on
+		 * every ring but the GFX ring.
+		 */
+		if (rdev->family == CHIP_LIVERPOOL &&
+		    i != RADEON_RING_TYPE_GFX_INDEX)
+			continue;
+
 		r = radeon_ib_test(rdev, i, ring);
 		if (r) {
 			radeon_fence_driver_force_completion(rdev, i);

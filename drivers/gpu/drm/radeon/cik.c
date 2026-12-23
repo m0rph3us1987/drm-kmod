@@ -3809,7 +3809,19 @@ static void cik_gpu_init(struct radeon_device *rdev)
 	case CHIP_LIVERPOOL:
 		rdev->config.cik.max_shader_engines = 2;
 		rdev->config.cik.max_tile_pipes = 8;
-		rdev->config.cik.max_cu_per_sh = 10;
+		/*
+		 * The PS4 GPU (Liverpool) has 2 shader engines with 9
+		 * compute units each (18 CUs in total).  This is confirmed
+		 * by Sony's own GNM driver, whose
+		 * sceGnmLogicalCuIndexToPhysicalCuIndex() rejects an
+		 * engine index >= 2 and a CU index >= 9.
+		 *
+		 * Reporting 10 CUs per engine (as the PS4 Linux driver does)
+		 * makes Mesa dispatch to 20 CUs, two of which do not exist,
+		 * and the GPU faults with "Illegal register access in
+		 * command stream" / VM protection faults.
+		 */
+		rdev->config.cik.max_cu_per_sh = 9;
 		rdev->config.cik.max_sh_per_se = 1;
 		rdev->config.cik.max_backends_per_se = 2;
 		rdev->config.cik.max_texture_channel_caches = 4;
@@ -4264,6 +4276,16 @@ struct radeon_fence *cik_copy_cpdma(struct radeon_device *rdev,
 	struct radeon_fence *fence;
 	struct radeon_sync sync;
 	int ring_index = rdev->asic->copy.blit_ring_index;
+
+	/*
+	 * The CP DMA engine is broken on the PS4 (Liverpool): copying with
+	 * it makes the GPU execute an illegal register access.  Use the
+	 * SDMA engine for everything instead.
+	 */
+	if (rdev->family == CHIP_LIVERPOOL)
+		return cik_copy_dma(rdev, src_offset, dst_offset,
+				    num_gpu_pages, resv);
+
 	struct radeon_ring *ring = &rdev->ring[ring_index];
 	u32 size_in_bytes, cur_size_in_bytes, control;
 	int i, num_loops;
