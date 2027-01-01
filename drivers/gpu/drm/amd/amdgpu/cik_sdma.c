@@ -107,13 +107,16 @@ static void cik_sdma_free_microcode(struct amdgpu_device *adev)
 static int cik_sdma_init_microcode(struct amdgpu_device *adev)
 {
 	const char *chip_name;
+	const char *fw_dir = "amdgpu";
 	int err = 0, i;
 
 	DRM_DEBUG("\n");
 
 	switch (adev->asic_type) {
 	case CHIP_BONAIRE:
-		chip_name = "bonaire";
+		chip_name = amdgpu_is_liverpool(adev) ? "liverpool" : "bonaire";
+		if (amdgpu_is_liverpool(adev))
+			fw_dir = "radeon";
 		break;
 	case CHIP_HAWAII:
 		chip_name = "hawaii";
@@ -134,11 +137,11 @@ static int cik_sdma_init_microcode(struct amdgpu_device *adev)
 		if (i == 0)
 			err = amdgpu_ucode_request(adev, &adev->sdma.instance[i].fw,
 						   AMDGPU_UCODE_REQUIRED,
-						   "amdgpu/%s_sdma.bin", chip_name);
+						   "%s/%s_sdma.bin", fw_dir, chip_name);
 		else
 			err = amdgpu_ucode_request(adev, &adev->sdma.instance[i].fw,
 						   AMDGPU_UCODE_REQUIRED,
-						   "amdgpu/%s_sdma1.bin", chip_name);
+						   "%s/%s_sdma1.bin", fw_dir, chip_name);
 		if (err)
 			goto out;
 	}
@@ -619,11 +622,21 @@ static int cik_sdma_ring_test_ring(struct amdgpu_ring *ring)
 	if (r)
 		goto error_free_wb;
 
-	amdgpu_ring_write(ring, SDMA_PACKET(SDMA_OPCODE_WRITE, SDMA_WRITE_SUB_OPCODE_LINEAR, 0));
-	amdgpu_ring_write(ring, lower_32_bits(gpu_addr));
-	amdgpu_ring_write(ring, upper_32_bits(gpu_addr));
-	amdgpu_ring_write(ring, 1); /* number of DWs to follow */
-	amdgpu_ring_write(ring, 0xDEADBEEF);
+	if (amdgpu_is_liverpool(adev)) {
+		amdgpu_ring_write(ring, SDMA_PACKET(SDMA_OPCODE_CONSTANT_FILL, 0,
+			SDMA_CONSTANT_FILL_EXTRA_SIZE(2)));
+		amdgpu_ring_write(ring, lower_32_bits(gpu_addr));
+		amdgpu_ring_write(ring, upper_32_bits(gpu_addr));
+		amdgpu_ring_write(ring, 0xDEADBEEF);
+		amdgpu_ring_write(ring, 4);
+	} else {
+		amdgpu_ring_write(ring, SDMA_PACKET(SDMA_OPCODE_WRITE,
+			SDMA_WRITE_SUB_OPCODE_LINEAR, 0));
+		amdgpu_ring_write(ring, lower_32_bits(gpu_addr));
+		amdgpu_ring_write(ring, upper_32_bits(gpu_addr));
+		amdgpu_ring_write(ring, 1);
+		amdgpu_ring_write(ring, 0xDEADBEEF);
+	}
 	amdgpu_ring_commit(ring);
 
 	for (i = 0; i < adev->usec_timeout; i++) {
@@ -673,12 +686,14 @@ static int cik_sdma_ring_test_ib(struct amdgpu_ring *ring, long timeout)
 	if (r)
 		goto err0;
 
-	ib.ptr[0] = SDMA_PACKET(SDMA_OPCODE_WRITE,
-				SDMA_WRITE_SUB_OPCODE_LINEAR, 0);
+	ib.ptr[0] = amdgpu_is_liverpool(adev) ?
+		SDMA_PACKET(SDMA_OPCODE_CONSTANT_FILL, 0,
+			SDMA_CONSTANT_FILL_EXTRA_SIZE(2)) :
+		SDMA_PACKET(SDMA_OPCODE_WRITE, SDMA_WRITE_SUB_OPCODE_LINEAR, 0);
 	ib.ptr[1] = lower_32_bits(gpu_addr);
 	ib.ptr[2] = upper_32_bits(gpu_addr);
-	ib.ptr[3] = 1;
-	ib.ptr[4] = 0xDEADBEEF;
+	ib.ptr[3] = amdgpu_is_liverpool(adev) ? 0xDEADBEEF : 1;
+	ib.ptr[4] = amdgpu_is_liverpool(adev) ? 4 : 0xDEADBEEF;
 	ib.length_dw = 5;
 	r = amdgpu_ib_schedule(ring, 1, &ib, NULL, &f);
 	if (r)

@@ -235,6 +235,7 @@ uint amdgpu_force_long_training;
 int amdgpu_lbpw = -1;
 int amdgpu_compute_multipipe = -1;
 int amdgpu_gpu_recovery = -1; /* auto */
+int amdgpu_ps4_reset;
 int amdgpu_emu_mode;
 uint amdgpu_smu_memory_pool_size;
 int amdgpu_smu_pptable_id = -1;
@@ -622,6 +623,9 @@ module_param_named(compute_multipipe, amdgpu_compute_multipipe, int, 0444);
  */
 MODULE_PARM_DESC(gpu_recovery, "Enable GPU recovery mechanism, (1 = enable, 0 = disable, -1 = auto)");
 module_param_named_unsafe(gpu_recovery, amdgpu_gpu_recovery, int, 0444);
+
+MODULE_PARM_DESC(ps4_reset, "Allow Liverpool GPU reset (manual testing only)");
+module_param_named(ps4_reset, amdgpu_ps4_reset, int, 0644);
 
 /**
  * DOC: emu_mode (int)
@@ -1952,6 +1956,8 @@ static const struct pci_device_id pciidlist[] = {
 	{0x1002, 0x665c, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_BONAIRE},
 	{0x1002, 0x665d, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_BONAIRE},
 	{0x1002, 0x665f, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_BONAIRE},
+	/* Sony Liverpool needs a device-specific CIK initialization path. */
+	{0x1002, 0x9920, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_BONAIRE},
 	/* Hawaii */
 	{0x1002, 0x67A0, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_HAWAII},
 	{0x1002, 0x67A1, PCI_ANY_ID, PCI_ANY_ID, 0, 0, CHIP_HAWAII},
@@ -2321,6 +2327,12 @@ static int amdgpu_pci_probe(struct pci_dev *pdev,
 	}
 
 	flags = amdgpu_fix_asic_type(pdev, flags);
+	if (pdev->device == 0x9920) {
+		/* Liverpool has no usable SMC/DPM path or MC firmware. */
+		amdgpu_dpm = 0;
+		amdgpu_gpu_recovery = 0;
+		amdgpu_audio = 0; /* The MN86471A bridge initializes HDMI audio. */
+	}
 
 #ifdef __linux__
 	/* Due to hardware bugs, S/G Display on raven requires a 1:1 IOMMU mapping,

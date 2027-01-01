@@ -31,6 +31,7 @@
 #include <drm/drm_edid.h>
 #include <drm/amdgpu_drm.h>
 #include "amdgpu.h"
+#include "ps4_bridge.h"
 #include "amdgpu_connectors.h"
 #include "amdgpu_display.h"
 #include "atom.h"
@@ -445,7 +446,8 @@ int amdgpu_atombios_encoder_get_encoder_mode(struct drm_encoder *encoder)
 	struct amdgpu_connector_atom_dig *dig_connector;
 
 	/* dp bridges are always DP */
-	if (amdgpu_encoder_get_dp_bridge_encoder_id(encoder) != ENCODER_OBJECT_ID_NONE)
+	if (amdgpu_encoder_get_dp_bridge_encoder_id(encoder) != ENCODER_OBJECT_ID_NONE ||
+	    amdgpu_is_liverpool(drm_to_adev(encoder->dev)))
 		return ATOM_ENCODER_MODE_DP;
 
 	/* DVO is always DVO */
@@ -1376,6 +1378,9 @@ void
 amdgpu_atombios_encoder_dpms(struct drm_encoder *encoder, int mode)
 {
 	struct amdgpu_encoder *amdgpu_encoder = to_amdgpu_encoder(encoder);
+	if (amdgpu_is_liverpool(drm_to_adev(encoder->dev)) &&
+	    mode != DRM_MODE_DPMS_ON)
+		mn86471a_legacy_disable(encoder, mode);
 
 	DRM_DEBUG_KMS("encoder dpms %d to mode %d, devices %08x, active_devices %08x\n",
 		  amdgpu_encoder->encoder_id, mode, amdgpu_encoder->devices,

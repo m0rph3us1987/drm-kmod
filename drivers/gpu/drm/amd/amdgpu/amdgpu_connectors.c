@@ -31,6 +31,7 @@
 #include <drm/drm_probe_helper.h>
 #include <drm/amdgpu_drm.h>
 #include "amdgpu.h"
+#include "ps4_bridge.h"
 #include "atom.h"
 #include "atombios_encoders.h"
 #include "atombios_dp.h"
@@ -1547,6 +1548,23 @@ static const struct drm_connector_funcs amdgpu_connector_dp_funcs = {
 	.late_register = amdgpu_connector_late_register,
 };
 
+static const struct drm_connector_helper_funcs amdgpu_ps4_connector_helper_funcs = {
+	.get_modes = mn86471a_get_modes,
+	.mode_valid = mn86471a_mode_valid,
+	.best_encoder = amdgpu_connector_dvi_encoder,
+};
+
+static const struct drm_connector_funcs amdgpu_ps4_connector_funcs = {
+	.dpms = drm_helper_connector_dpms,
+	.detect = mn86471a_detect,
+	.fill_modes = drm_helper_probe_single_connector_modes,
+	.set_property = amdgpu_connector_set_property,
+	.early_unregister = amdgpu_connector_unregister,
+	.destroy = amdgpu_connector_destroy,
+	.force = amdgpu_connector_dvi_force,
+	.late_register = amdgpu_connector_late_register,
+};
+
 static const struct drm_connector_funcs amdgpu_connector_edp_funcs = {
 	.dpms = drm_helper_connector_dpms,
 	.detect = amdgpu_connector_dp_detect,
@@ -1625,6 +1643,14 @@ amdgpu_connector_add(struct amdgpu_device *adev,
 	amdgpu_connector = kzalloc(sizeof(struct amdgpu_connector), GFP_KERNEL);
 	if (!amdgpu_connector)
 		return;
+	if (amdgpu_is_liverpool(adev)) {
+		if (connector_type != DRM_MODE_CONNECTOR_DisplayPort) {
+			kfree(amdgpu_connector);
+			return;
+		}
+		connector_type = DRM_MODE_CONNECTOR_HDMIA;
+		is_dp_bridge = true;
+	}
 
 	connector = &amdgpu_connector->base;
 
@@ -1681,10 +1707,14 @@ amdgpu_connector_add(struct amdgpu_device *adev,
 		case DRM_MODE_CONNECTOR_HDMIB:
 		case DRM_MODE_CONNECTOR_DisplayPort:
 			drm_connector_init_with_ddc(dev, &amdgpu_connector->base,
+						    amdgpu_is_liverpool(adev) ?
+						    &amdgpu_ps4_connector_funcs :
 						    &amdgpu_connector_dp_funcs,
 						    connector_type,
 						    ddc);
 			drm_connector_helper_add(&amdgpu_connector->base,
+						 amdgpu_is_liverpool(adev) ?
+						 &amdgpu_ps4_connector_helper_funcs :
 						 &amdgpu_connector_dp_helper_funcs);
 			drm_object_attach_property(&amdgpu_connector->base.base,
 						      adev->mode_info.underscan_property,

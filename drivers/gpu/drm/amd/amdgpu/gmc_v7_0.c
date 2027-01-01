@@ -24,6 +24,17 @@
 #include <linux/firmware.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#ifdef __FreeBSD__
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <vm/vm_phys.h>
+
+#define LIVERPOOL_VRAM_PHYS_DEFAULT 0x100000000ULL
+#define LIVERPOOL_VRAM_SIZE_DEFAULT 0x17f000000ULL
+#define LIVERPOOL_VRAM_SIZE_MIN 0x40000000ULL
+#define LIVERPOOL_VRAM_MC_BASE 0xf00000000ULL
+static u64 liverpool_vram_phys_base = LIVERPOOL_VRAM_PHYS_DEFAULT;
+#endif
 
 #include <drm/drm_cache.h>
 #include "amdgpu.h"
@@ -138,6 +149,9 @@ static int gmc_v7_0_init_microcode(struct amdgpu_device *adev)
 	int err;
 
 	DRM_DEBUG("\n");
+	/* Orbis leaves Liverpool's MC running and provides no MC image. */
+	if (amdgpu_is_liverpool(adev))
+		return 0;
 
 	switch (adev->asic_type) {
 	case CHIP_BONAIRE:
@@ -241,6 +255,8 @@ static void gmc_v7_0_vram_gtt_location(struct amdgpu_device *adev,
 	u64 base = RREG32(mmMC_VM_FB_LOCATION) & 0xFFFF;
 
 	base <<= 24;
+	if (amdgpu_is_liverpool(adev))
+		base = LIVERPOOL_VRAM_MC_BASE;
 
 	amdgpu_gmc_set_agp_default(adev, mc);
 	amdgpu_gmc_vram_location(adev, mc, base);
@@ -296,6 +312,17 @@ static void gmc_v7_0_mc_program(struct amdgpu_device *adev)
 	       adev->gmc.vram_end >> 12);
 	WREG32(mmMC_VM_SYSTEM_APERTURE_DEFAULT_ADDR,
 	       adev->mem_scratch.gpu_addr >> 12);
+	if (amdgpu_is_liverpool(adev)) {
+		WREG32(mmMC_VM_FB_LOCATION,
+		       ((adev->gmc.vram_end >> 24) & 0xffff) << 16 |
+		       ((adev->gmc.vram_start >> 24) & 0xffff));
+		WREG32(mmMC_VM_FB_OFFSET,
+		       (u32)(liverpool_vram_phys_base >> 22));
+		WREG32(mmCONFIG_MEMSIZE, (u32)(adev->gmc.mc_vram_size >> 20));
+		WREG32(mmHDP_NONSURFACE_BASE, (adev->gmc.vram_start >> 8));
+		WREG32(mmHDP_NONSURFACE_INFO, (2 << 7) | (1 << 30));
+		WREG32(mmHDP_NONSURFACE_SIZE, 0x3FFFFFFF);
+	}
 	WREG32(mmMC_VM_AGP_BASE, 0);
 	WREG32(mmMC_VM_AGP_TOP, adev->gmc.agp_end >> 22);
 	WREG32(mmMC_VM_AGP_BOT, adev->gmc.agp_start >> 22);
@@ -324,6 +351,10 @@ static void gmc_v7_0_mc_program(struct amdgpu_device *adev)
 static int gmc_v7_0_mc_init(struct amdgpu_device *adev)
 {
 	int r;
+	quad_t setting;
+	u64 liverpool_size = LIVERPOOL_VRAM_SIZE_DEFAULT;
+	size_t i;
+	int vram_gb;
 
 	adev->gmc.vram_width = amdgpu_atombios_get_vram_width(adev);
 	if (!adev->gmc.vram_width) {
@@ -373,8 +404,39 @@ static int gmc_v7_0_mc_init(struct amdgpu_device *adev)
 	/* size in MB on si */
 	adev->gmc.mc_vram_size = RREG32(mmCONFIG_MEMSIZE) * 1024ULL * 1024ULL;
 	adev->gmc.real_vram_size = RREG32(mmCONFIG_MEMSIZE) * 1024ULL * 1024ULL;
+	if (amdgpu_is_liverpool(adev)) {
+		if (getenv_quad("ps4.vram_base", &setting) != 0 &&
+		    setting >= (quad_t)LIVERPOOL_VRAM_PHYS_DEFAULT &&
+		    ((u64)setting & 0x3fffffULL) == 0)
+			liverpool_vram_phys_base = (u64)setting;
+		if (getenv_quad("ps4.vram_size", &setting) != 0 &&
+		    setting >= (quad_t)LIVERPOOL_VRAM_SIZE_MIN &&
+		    (u64)setting <= LIVERPOOL_VRAM_SIZE_DEFAULT &&
+		    ((u64)setting & 0xffffffULL) == 0)
+			liverpool_size = (u64)setting;
+		else if (TUNABLE_INT_FETCH("ps4.vram_gb", &vram_gb)) {
+			if (vram_gb < 1)
+				vram_gb = 1;
+			liverpool_size = vram_gb >= 6 ?
+			    LIVERPOOL_VRAM_SIZE_DEFAULT : (u64)vram_gb << 30;
+		}
+		if (liverpool_vram_phys_base > 0x280000000ULL - liverpool_size)
+			return -EINVAL;
+		for (i = 0; phys_avail[i + 1] != 0; i += 2) {
+			if (liverpool_vram_phys_base < phys_avail[i + 1] &&
+			    liverpool_vram_phys_base + liverpool_size > phys_avail[i]) {
+				dev_err(adev->dev, "Liverpool VRAM overlaps FreeBSD RAM\n");
+				return -EINVAL;
+			}
+		}
+		adev->gmc.mc_vram_size = liverpool_size;
+		adev->gmc.real_vram_size = liverpool_size;
+		WREG32(mmCONFIG_MEMSIZE, (u32)(liverpool_size >> 20));
+		dev_info(adev->dev, "Liverpool VRAM: physical 0x%llx, size %llu MiB\n",
+		    liverpool_vram_phys_base, liverpool_size >> 20);
+	}
 
-	if (!(adev->flags & AMD_IS_APU)) {
+	if (!(adev->flags & AMD_IS_APU) && !amdgpu_is_liverpool(adev)) {
 		r = amdgpu_device_resize_fb_bar(adev);
 		if (r)
 			return r;
@@ -391,7 +453,8 @@ static int gmc_v7_0_mc_init(struct amdgpu_device *adev)
 	}
 #endif
 
-	adev->gmc.visible_vram_size = adev->gmc.aper_size;
+	adev->gmc.visible_vram_size = min(adev->gmc.aper_size,
+					 adev->gmc.real_vram_size);
 
 	/* set the gart size */
 	if (amdgpu_gart_size == -1) {
@@ -636,7 +699,9 @@ static int gmc_v7_0_gart_enable(struct amdgpu_device *adev)
 	tmp = REG_SET_FIELD(tmp, VM_L2_CNTL, ENABLE_L2_PDE0_CACHE_LRU_UPDATE_BY_WRITE, 1);
 	tmp = REG_SET_FIELD(tmp, VM_L2_CNTL, EFFECTIVE_L2_QUEUE_SIZE, 7);
 	tmp = REG_SET_FIELD(tmp, VM_L2_CNTL, CONTEXT1_IDENTITY_ACCESS_MODE, 1);
-	tmp = REG_SET_FIELD(tmp, VM_L2_CNTL, ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY, 1);
+	if (!amdgpu_is_liverpool(adev))
+		tmp = REG_SET_FIELD(tmp, VM_L2_CNTL,
+				    ENABLE_DEFAULT_PAGE_OUT_TO_SYSTEM_MEMORY, 1);
 	WREG32(mmVM_L2_CNTL, tmp);
 	tmp = REG_SET_FIELD(0, VM_L2_CNTL2, INVALIDATE_ALL_L1_TLBS, 1);
 	tmp = REG_SET_FIELD(tmp, VM_L2_CNTL2, INVALIDATE_L2_CACHE, 1);
@@ -679,6 +744,13 @@ static int gmc_v7_0_gart_enable(struct amdgpu_device *adev)
 		else
 			WREG32(mmVM_CONTEXT8_PAGE_TABLE_BASE_ADDR + i - 8,
 			       table_addr >> 12);
+	}
+	if (amdgpu_is_liverpool(adev)) {
+		for (i = 2; i < 8; i++) {
+			WREG32(mmVM_CONTEXT0_PAGE_TABLE_START_ADDR + i, 0);
+			WREG32(mmVM_CONTEXT0_PAGE_TABLE_END_ADDR + i,
+			       adev->vm_manager.max_pfn - 1);
+		}
 	}
 
 	/* enable context1-15 */
@@ -1007,7 +1079,8 @@ static int gmc_v7_0_sw_init(struct amdgpu_ip_block *ip_block)
 	 * Currently set to 4GB ((1 << 20) 4k pages).
 	 * Max GPUVM size for cayman and SI is 40 bits.
 	 */
-	amdgpu_vm_adjust_size(adev, 64, 9, 1, 40);
+	amdgpu_vm_adjust_size(adev, 64,
+			      amdgpu_is_liverpool(adev) ? 4 : 9, 1, 40);
 
 	/* Set the internal MC address mask
 	 * This is the max address of the GPU's
@@ -1053,7 +1126,9 @@ static int gmc_v7_0_sw_init(struct amdgpu_ip_block *ip_block)
 	amdgpu_vm_manager_init(adev);
 
 	/* base offset of vram pages */
-	if (adev->flags & AMD_IS_APU) {
+	if (amdgpu_is_liverpool(adev)) {
+		adev->vm_manager.vram_base_offset = liverpool_vram_phys_base;
+	} else if (adev->flags & AMD_IS_APU) {
 		u64 tmp = RREG32(mmMC_VM_FB_OFFSET);
 
 		tmp <<= 22;
@@ -1094,7 +1169,7 @@ static int gmc_v7_0_hw_init(struct amdgpu_ip_block *ip_block)
 
 	gmc_v7_0_mc_program(adev);
 
-	if (!(adev->flags & AMD_IS_APU)) {
+	if (!(adev->flags & AMD_IS_APU) && !amdgpu_is_liverpool(adev)) {
 		r = gmc_v7_0_mc_load_microcode(adev);
 		if (r) {
 			DRM_ERROR("Failed to load MC firmware!\n");
@@ -1187,7 +1262,7 @@ static int gmc_v7_0_soft_reset(struct amdgpu_ip_block *ip_block)
 
 	if (tmp & (SRBM_STATUS__MCB_BUSY_MASK | SRBM_STATUS__MCB_NON_DISPLAY_BUSY_MASK |
 		   SRBM_STATUS__MCC_BUSY_MASK | SRBM_STATUS__MCD_BUSY_MASK)) {
-		if (!(adev->flags & AMD_IS_APU))
+		if (!(adev->flags & AMD_IS_APU) && !amdgpu_is_liverpool(adev))
 			srbm_soft_reset = REG_SET_FIELD(srbm_soft_reset,
 							SRBM_SOFT_RESET, SOFT_RESET_MC, 1);
 	}
@@ -1327,7 +1402,7 @@ static int gmc_v7_0_set_clockgating_state(struct amdgpu_ip_block *ip_block,
 	if (state == AMD_CG_STATE_GATE)
 		gate = true;
 
-	if (!(adev->flags & AMD_IS_APU)) {
+	if (!(adev->flags & AMD_IS_APU) && !amdgpu_is_liverpool(adev)) {
 		gmc_v7_0_enable_mc_mgcg(adev, gate);
 		gmc_v7_0_enable_mc_ls(adev, gate);
 	}

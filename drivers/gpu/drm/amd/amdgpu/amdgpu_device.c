@@ -1734,6 +1734,11 @@ bool amdgpu_device_need_post(struct amdgpu_device *adev)
 {
 	uint32_t reg;
 
+	/* The PS4 loader hands us an initialized Liverpool GPU.  Its ATOM
+	 * ASIC init table does not provide a usable cold POST path. */
+	if (amdgpu_is_liverpool(adev))
+		return false;
+
 	if (amdgpu_sriov_vf(adev))
 		return false;
 
@@ -2686,6 +2691,9 @@ static int amdgpu_device_ip_early_init(struct amdgpu_device *adev)
 	total = true;
 	for (i = 0; i < adev->num_ip_blocks; i++) {
 		ip_block = &adev->ip_blocks[i];
+		if (amdgpu_is_liverpool(adev))
+			DRM_INFO("ps4-amdgpu: early init IP %d <%s>\n", i,
+				 ip_block->version->funcs->name);
 
 		if ((amdgpu_ip_block_mask & (1 << i)) == 0) {
 			DRM_WARN("disabled ip block: %d <%s>\n",
@@ -2707,6 +2715,8 @@ static int amdgpu_device_ip_early_init(struct amdgpu_device *adev)
 		}
 		/* get the vbios after the asic_funcs are set up */
 		if (adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_COMMON) {
+			if (amdgpu_is_liverpool(adev))
+				DRM_INFO("ps4-amdgpu: reading GPU BIOS\n");
 			r = amdgpu_device_parse_gpu_info_fw(adev);
 			if (r)
 				return r;
@@ -4332,6 +4342,8 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 
 	DRM_INFO("register mmio base: 0x%08X\n", (uint32_t)adev->rmmio_base);
 	DRM_INFO("register mmio size: %u\n", (unsigned int)adev->rmmio_size);
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: creating reset domain\n");
 
 	/*
 	 * Reset domain needs to be present early, before XGMI hive discovered
@@ -4341,11 +4353,17 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 	adev->reset_domain = amdgpu_reset_create_reset_domain(SINGLE_DEVICE, "amdgpu-reset-dev");
 	if (!adev->reset_domain)
 		return -ENOMEM;
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: detecting virtualization\n");
 
 	/* detect hw virtualization here */
 	amdgpu_detect_virtualization(adev);
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: reading PCIe info\n");
 
 	amdgpu_device_get_pcie_info(adev);
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: checking job timeout\n");
 
 	r = amdgpu_device_get_job_timeout_settings(adev);
 	if (r) {
@@ -4362,6 +4380,8 @@ int amdgpu_device_init(struct amdgpu_device *adev,
 	 */
 	amdgpu_set_init_level(adev, AMDGPU_INIT_LEVEL_DEFAULT);
 	/* early init functions */
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: starting IP early init\n");
 	r = amdgpu_device_ip_early_init(adev);
 	if (r)
 		return r;
@@ -5962,6 +5982,14 @@ int amdgpu_device_gpu_recover(struct amdgpu_device *adev,
 	bool audio_suspended = false;
 	int retry_limit = AMDGPU_MAX_RETRY_LIMIT;
 
+	if (amdgpu_is_liverpool(adev) &&
+	    (!amdgpu_ps4_reset || adev->pm.dpm_enabled)) {
+		dev_err(adev->dev,
+			"Liverpool GPU reset disabled (ps4_reset=%d, DPM=%d)\n",
+			amdgpu_ps4_reset, adev->pm.dpm_enabled);
+		return -EOPNOTSUPP;
+	}
+
 	/*
 	 * If it reaches here because of hang/timeout and a RAS error is
 	 * detected at the same time, let RAS recovery take care of it.
@@ -6315,8 +6343,17 @@ static void amdgpu_device_get_pcie_info(struct amdgpu_device *adev)
 	if (amdgpu_pcie_lane_cap)
 		adev->pm.pcie_mlw_mask = amdgpu_pcie_lane_cap;
 
+	/*
+	 * Liverpool is integrated on the PS4 host bus without a PCIe root port.
+	 * FreeBSD's LinuxKPI can report this device as its own upstream bridge;
+	 * walking partners below would then never terminate.  Treat it like a
+	 * root-bus device and use the existing default capability masks.
+	 */
+	if (amdgpu_is_liverpool(adev))
+		DRM_INFO("ps4-amdgpu: using root-bus PCIe defaults\n");
 	/* covers APUs as well */
-	if (pci_is_root_bus(adev->pdev->bus) && !amdgpu_passthrough(adev)) {
+	if (amdgpu_is_liverpool(adev) ||
+	    (pci_is_root_bus(adev->pdev->bus) && !amdgpu_passthrough(adev))) {
 		if (adev->pm.pcie_gen_mask == 0)
 			adev->pm.pcie_gen_mask = AMDGPU_DEFAULT_PCIE_GEN_MASK;
 		if (adev->pm.pcie_mlw_mask == 0)

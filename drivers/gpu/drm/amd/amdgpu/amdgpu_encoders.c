@@ -30,6 +30,7 @@
 #include "amdgpu_display.h"
 #include "atom.h"
 #include "atombios_encoders.h"
+#include "ps4_bridge.h"
 
 void
 amdgpu_link_encoder_connector(struct drm_device *dev)
@@ -48,6 +49,8 @@ amdgpu_link_encoder_connector(struct drm_device *dev)
 		list_for_each_entry(encoder, &dev->mode_config.encoder_list, head) {
 			amdgpu_encoder = to_amdgpu_encoder(encoder);
 			if (amdgpu_encoder->devices & amdgpu_connector->devices) {
+				if (amdgpu_is_liverpool(adev))
+					mn86471a_bridge_register(connector, encoder);
 				drm_connector_attach_encoder(connector, encoder);
 				if (amdgpu_encoder->devices & (ATOM_DEVICE_LCD_SUPPORT)) {
 					amdgpu_atombios_encoder_init_backlight(amdgpu_encoder, connector);

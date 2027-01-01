@@ -946,6 +946,14 @@ static int gpu_recover_get(void *data, u64 *val)
 	struct drm_device *dev = adev_to_drm(adev);
 	int r;
 
+	if (amdgpu_is_liverpool(adev) &&
+	    (!amdgpu_ps4_reset || adev->pm.dpm_enabled)) {
+		dev_err(adev->dev,
+			"Liverpool GPU reset disabled (ps4_reset=%d, DPM=%d)\n",
+			amdgpu_ps4_reset, adev->pm.dpm_enabled);
+		return -EOPNOTSUPP;
+	}
+
 	r = pm_runtime_get_sync(dev->dev);
 	if (r < 0) {
 		pm_runtime_put_autosuspend(dev->dev);

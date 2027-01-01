@@ -199,6 +199,7 @@ extern uint amdgpu_force_long_training;
 extern int amdgpu_lbpw;
 extern int amdgpu_compute_multipipe;
 extern int amdgpu_gpu_recovery;
+extern int amdgpu_ps4_reset;
 extern int amdgpu_emu_mode;
 extern uint amdgpu_smu_memory_pool_size;
 extern int amdgpu_smu_pptable_id;
@@ -1193,6 +1194,11 @@ struct amdgpu_device {
 
 	struct amdgpu_init_level *init_lvl;
 };
+
+static inline bool amdgpu_is_liverpool(const struct amdgpu_device *adev)
+{
+	return adev->pdev->device == 0x9920;
+}
 
 static inline uint32_t amdgpu_ip_version(const struct amdgpu_device *adev,
 					 uint8_t ip, uint8_t inst)

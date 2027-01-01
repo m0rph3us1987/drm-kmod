@@ -1,6 +1,12 @@
 # `kconfig.mk` defines variables used to conditionally add files to $(SRCS).
 .include "../../kconfig.mk"
 
+# Liverpool uses the legacy DCE8 display path.  Keep DC out of this PS4
+# build; its newer FreeBSD compatibility dependencies are not needed here.
+.if defined(PS4_LEGACY_AMDGPU)
+KCONFIG:= ${KCONFIG:NDRM_AMD_DC:NDRM_AMD_DC_SI:NDRM_AMD_DC_FP:NACPI:NACPI_SLEEP}
+.endif
+
 SRCDIR=	${.CURDIR:H:H}/drivers/gpu/drm/amd
 DRM= ${.CURDIR:H:H}/drivers/gpu/drm
 
@@ -581,6 +587,12 @@ SRCS+=	amdgpu_ioc32.c
 # amdxcp
 SRCS+=	amdgpu_xcp_drv.c
 
+.if defined(PS4_LEGACY_AMDGPU)
+SRCS+=	ps4_bridge.c
+.endif
+
+# The PS4 uses legacy DCE8; none of the Display Core sources are needed.
+.if !defined(PS4_LEGACY_AMDGPU)
 # display/amdgpu_dm
 SRCS+=	amdgpu_dm_color.c \
 	amdgpu_dm_crc.c \
@@ -1168,16 +1180,17 @@ SRCS+=	dmub_dcn20.c \
 SRCS_DEBUG=	amdgpu_dm_crc.c \
 		amdgpu_dm_debugfs.c
 
-.if !empty(KCONFIG:MACPI*)
-SRCS+=	amdgpu_acpi.c
-.else
-.endif
-
 .if !empty(KCONFIG:MDRM_AMD_DC_FP)
 SRCS+=	dcn_calc_auto.c \
 	dcn_calc_math.c \
 	dcn_calcs.c
 .else
+.endif
+
+.endif # !PS4_LEGACY_AMDGPU
+
+.if !empty(KCONFIG:MACPI*)
+SRCS+=	amdgpu_acpi.c
 .endif
 
 # powerplay

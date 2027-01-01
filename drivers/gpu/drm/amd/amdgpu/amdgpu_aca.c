@@ -660,7 +660,7 @@ static void remove_aca_sysfs(struct aca_handle *handle)
 	struct amdgpu_device *adev = handle->adev;
 	struct device_attribute *aca_attr = &handle->aca_attr;
 
-	if (adev->dev->kobj.sd)
+	if (adev->dev->kobj.oidp)
 		sysfs_remove_file_from_group(&adev->dev->kobj,
 					     &aca_attr->attr,
 					     "ras");

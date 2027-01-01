@@ -39,6 +39,7 @@
 #include "amdgpu_connectors.h"
 #include "amdgpu_display.h"
 #include "dce_v8_0.h"
+#include "ps4_bridge.h"
 
 #include "dce/dce_8_0_d.h"
 #include "dce/dce_8_0_sh_mask.h"
@@ -419,6 +420,8 @@ static int dce_v8_0_get_num_crtc(struct amdgpu_device *adev)
 
 	switch (adev->asic_type) {
 	case CHIP_BONAIRE:
+		num_crtc = amdgpu_is_liverpool(adev) ? 2 : 6;
+		break;
 	case CHIP_HAWAII:
 		num_crtc = 6;
 		break;
@@ -845,18 +848,21 @@ static u32 dce_v8_0_latency_watermark(struct dce8_wm_params *wm)
 	/* First calculate the latency in ns */
 	u32 mc_latency = 2000; /* 2000 ns. */
 	u32 available_bandwidth = dce_v8_0_available_bandwidth(wm);
-	u32 worst_chunk_return_time = (512 * 8 * 1000) / available_bandwidth;
-	u32 cursor_line_pair_return_time = (128 * 4 * 1000) / available_bandwidth;
-	u32 dc_latency = 40000000 / wm->disp_clk; /* dc pipe latency */
-	u32 other_heads_data_return_time = ((wm->num_heads + 1) * worst_chunk_return_time) +
-		(wm->num_heads * cursor_line_pair_return_time);
-	u32 latency = mc_latency + other_heads_data_return_time + dc_latency;
+	u32 worst_chunk_return_time, cursor_line_pair_return_time, dc_latency;
+	u32 other_heads_data_return_time, latency;
 	u32 max_src_lines_per_dst_line, lb_fill_bw, line_fill_time;
 	u32 tmp, dmif_size = 12288;
 	fixed20_12 a, b, c;
 
-	if (wm->num_heads == 0)
+	if (wm->num_heads == 0 || available_bandwidth == 0 || wm->disp_clk == 0)
 		return 0;
+
+	worst_chunk_return_time = (512 * 8 * 1000) / available_bandwidth;
+	cursor_line_pair_return_time = (128 * 4 * 1000) / available_bandwidth;
+	dc_latency = 40000000 / wm->disp_clk; /* dc pipe latency */
+	other_heads_data_return_time = ((wm->num_heads + 1) * worst_chunk_return_time) +
+		(wm->num_heads * cursor_line_pair_return_time);
+	latency = mc_latency + other_heads_data_return_time + dc_latency;
 
 	a.full = dfixed_const(2);
 	b.full = dfixed_const(1);
@@ -875,6 +881,8 @@ static u32 dce_v8_0_latency_watermark(struct dce8_wm_params *wm)
 	tmp = min(dfixed_trunc(a), tmp);
 
 	lb_fill_bw = min(tmp, wm->disp_clk * wm->bytes_per_pixel / 1000);
+	if (lb_fill_bw == 0)
+		return latency;
 
 	a.full = dfixed_const(max_src_lines_per_dst_line * wm->src_width * wm->bytes_per_pixel);
 	b.full = dfixed_const(1000);
@@ -987,7 +995,7 @@ static void dce_v8_0_program_watermarks(struct amdgpu_device *adev,
 	u32 latency_watermark_a = 0, latency_watermark_b = 0;
 	u32 tmp, wm_mask, lb_vblank_lead_lines = 0;
 
-	if (amdgpu_crtc->base.enabled && num_heads && mode) {
+	if (amdgpu_crtc->base.enabled && num_heads && mode && mode->clock) {
 		active_time = (u32) div_u64((u64)mode->crtc_hdisplay * 1000000,
 					    (u32)mode->clock);
 		line_time = (u32) div_u64((u64)mode->crtc_htotal * 1000000,
@@ -1115,6 +1123,9 @@ static void dce_v8_0_bandwidth_update(struct amdgpu_device *adev)
 	struct drm_display_mode *mode = NULL;
 	u32 num_heads = 0, lb_size;
 	int i;
+
+	if (amdgpu_is_liverpool(adev))
+		return;
 
 	amdgpu_display_update_priority(adev);
 
@@ -1840,7 +1851,10 @@ static int dce_v8_0_crtc_do_set_base(struct drm_crtc *crtc,
 	amdgpu_bo_get_tiling_flags(abo, &tiling_flags);
 	amdgpu_bo_unreserve(abo);
 
-	pipe_config = AMDGPU_TILING_GET(tiling_flags, PIPE_CONFIG);
+	if (amdgpu_is_liverpool(adev))
+		pipe_config = (adev->gfx.config.tile_mode_array[10] >> 6) & 0x1f;
+	else
+		pipe_config = AMDGPU_TILING_GET(tiling_flags, PIPE_CONFIG);
 
 	switch (target_fb->format->format) {
 	case DRM_FORMAT_C8:
@@ -2174,7 +2188,8 @@ static u32 dce_v8_0_pick_pll(struct drm_crtc *crtc)
 	}
 	/* otherwise, pick one of the plls */
 	if ((adev->asic_type == CHIP_KABINI) ||
-	    (adev->asic_type == CHIP_MULLINS)) {
+	    (adev->asic_type == CHIP_MULLINS) ||
+	    amdgpu_is_liverpool(adev)) {
 		/* KB/ML has PPLL1 and PPLL2 */
 		pll_in_use = amdgpu_pll_get_use_mask(crtc);
 		if (!(pll_in_use & (1 << ATOM_PPLL2)))
@@ -2516,7 +2531,7 @@ static void dce_v8_0_crtc_disable(struct drm_crtc *crtc)
 	case ATOM_PPLL0:
 		/* disable the ppll */
 		if ((adev->asic_type == CHIP_KAVERI) ||
-		    (adev->asic_type == CHIP_BONAIRE) ||
+		    (adev->asic_type == CHIP_BONAIRE && !amdgpu_is_liverpool(adev)) ||
 		    (adev->asic_type == CHIP_HAWAII))
 			amdgpu_atombios_crtc_program_pll(crtc, amdgpu_crtc->crtc_id, amdgpu_crtc->pll_id,
 						  0, 0, ATOM_DISABLE, 0, 0, 0, 0, 0, false, &ss);
@@ -2653,8 +2668,8 @@ static int dce_v8_0_crtc_init(struct amdgpu_device *adev, int index)
 	amdgpu_crtc->crtc_id = index;
 	adev->mode_info.crtcs[index] = amdgpu_crtc;
 
-	amdgpu_crtc->max_cursor_width = CIK_CURSOR_WIDTH;
-	amdgpu_crtc->max_cursor_height = CIK_CURSOR_HEIGHT;
+	amdgpu_crtc->max_cursor_width = amdgpu_is_liverpool(adev) ? 64 : CIK_CURSOR_WIDTH;
+	amdgpu_crtc->max_cursor_height = amdgpu_is_liverpool(adev) ? 64 : CIK_CURSOR_HEIGHT;
 	adev_to_drm(adev)->mode_config.cursor_width = amdgpu_crtc->max_cursor_width;
 	adev_to_drm(adev)->mode_config.cursor_height = amdgpu_crtc->max_cursor_height;
 
@@ -3284,6 +3299,8 @@ dce_v8_0_encoder_mode_set(struct drm_encoder *encoder,
 		dce_v8_0_afmt_enable(encoder, true);
 		dce_v8_0_afmt_setmode(encoder, adjusted_mode);
 	}
+	if (amdgpu_is_liverpool(drm_to_adev(encoder->dev)))
+		mn86471a_legacy_mode_set(encoder, mode, adjusted_mode);
 }
 
 static void dce_v8_0_encoder_prepare(struct drm_encoder *encoder)
@@ -3330,8 +3347,12 @@ static void dce_v8_0_encoder_commit(struct drm_encoder *encoder)
 	struct drm_device *dev = encoder->dev;
 	struct amdgpu_device *adev = drm_to_adev(dev);
 
+	if (amdgpu_is_liverpool(adev))
+		mn86471a_legacy_pre_enable(encoder);
 	/* need to call this here as we need the crtc set up */
 	amdgpu_atombios_encoder_dpms(encoder, DRM_MODE_DPMS_ON);
+	if (amdgpu_is_liverpool(adev))
+		mn86471a_legacy_enable(encoder);
 	amdgpu_atombios_scratch_regs_lock(adev, false);
 }
 
@@ -3412,6 +3433,7 @@ static const struct drm_encoder_helper_funcs dce_v8_0_dac_helper_funcs = {
 static void dce_v8_0_encoder_destroy(struct drm_encoder *encoder)
 {
 	struct amdgpu_encoder *amdgpu_encoder = to_amdgpu_encoder(encoder);
+	mn86471a_bridge_unregister(encoder);
 	if (amdgpu_encoder->devices & (ATOM_DEVICE_LCD_SUPPORT))
 		amdgpu_atombios_encoder_fini_backlight(amdgpu_encoder);
 	kfree(amdgpu_encoder->enc_priv);

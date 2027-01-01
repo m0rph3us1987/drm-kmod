@@ -208,7 +208,8 @@ int amdgpu_uvd_sw_init(struct amdgpu_device *adev)
 #endif
 #ifdef CONFIG_DRM_AMDGPU_CIK
 	case CHIP_BONAIRE:
-		fw_name = FIRMWARE_BONAIRE;
+		fw_name = amdgpu_is_liverpool(adev) ?
+			  "radeon/liverpool_uvd.bin" : FIRMWARE_BONAIRE;
 		break;
 	case CHIP_KABINI:
 		fw_name = FIRMWARE_KABINI;
