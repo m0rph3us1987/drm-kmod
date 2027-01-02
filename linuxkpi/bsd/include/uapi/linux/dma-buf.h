@@ -52,6 +52,7 @@ struct dma_buf_import_sync_file {
 
 #define	DMA_BUF_BASE			'b'
 #define	DMA_BUF_IOCTL_SYNC		_IOW(DMA_BUF_BASE, 0, struct dma_buf_sync)
+#define	DMA_BUF_IOCTL_SET_NAME		_IOW(DMA_BUF_BASE, 1, const char *)
 #define	DMA_BUF_IOCTL_EXPORT_SYNC_FILE	_IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
 #define	DMA_BUF_IOCTL_IMPORT_SYNC_FILE	_IOW(DMA_BUF_BASE, 3, struct dma_buf_import_sync_file)
 

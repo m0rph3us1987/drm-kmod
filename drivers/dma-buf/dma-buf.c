@@ -379,6 +379,8 @@ dma_buf_ioctl(struct file *fp, u_long com, void *data,
 			rc = dma_buf_begin_cpu_access(db, dir);
 		return (-rc);
 
+	case DMA_BUF_IOCTL_SET_NAME:
+		return (0);
 	case DMA_BUF_IOCTL_EXPORT_SYNC_FILE:
 		return (dma_buf_export_sync_file(db, (void *)data));
 	case DMA_BUF_IOCTL_IMPORT_SYNC_FILE:
