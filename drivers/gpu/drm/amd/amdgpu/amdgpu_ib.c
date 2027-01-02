@@ -408,8 +408,10 @@ int amdgpu_ib_ring_tests(struct amdgpu_device *adev)
 		 */
 		if (!ring->sched.ready || !ring->funcs->test_ib)
 			continue;
-		/* Liverpool faults during the non-GFX IB self-tests. */
-		if (amdgpu_is_liverpool(adev) && ring != &adev->gfx.gfx_ring[0])
+		/* Liverpool faults during the non-GFX IB self-tests (except UVD). */
+		if (amdgpu_is_liverpool(adev) &&
+		    ring != &adev->gfx.gfx_ring[0] &&
+		    ring->funcs->type != AMDGPU_RING_TYPE_UVD)
 			continue;
 
 		if (adev->enable_mes &&

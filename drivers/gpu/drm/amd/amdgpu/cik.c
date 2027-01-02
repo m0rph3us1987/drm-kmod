@@ -2447,8 +2447,7 @@ int cik_set_ip_blocks(struct amdgpu_device *adev)
 			amdgpu_device_ip_block_add(adev,
 				amdgpu_is_liverpool(adev) ? &dce_v8_3_ip_block :
 				&dce_v8_2_ip_block);
-		if (!amdgpu_is_liverpool(adev))
-			amdgpu_device_ip_block_add(adev, &uvd_v4_2_ip_block);
+		amdgpu_device_ip_block_add(adev, &uvd_v4_2_ip_block);
 		if (!amdgpu_is_liverpool(adev))
 			amdgpu_device_ip_block_add(adev, &vce_v2_0_ip_block);
 		break;

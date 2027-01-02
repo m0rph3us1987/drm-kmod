@@ -833,18 +833,18 @@ enum drm_connector_status mn86471a_detect(struct drm_connector *connector,
 	struct mn86471a_bridge *mn_bridge = &g_bridge;
 	u8 reg;
 
+	bool dpcd_ok;
+
 	struct amdgpu_connector *amdgpu_connector = to_amdgpu_connector(connector);
 	struct amdgpu_connector_atom_dig *amdgpu_dig_connector = amdgpu_connector->con_priv;
 
 	amdgpu_dig_connector->dp_sink_type = CONNECTOR_OBJECT_ID_DISPLAYPORT;
-	{
-		bool dpcd_ok = amdgpu_connector->ddc_bus != NULL &&
-		    amdgpu_atombios_dp_get_dpcd(amdgpu_connector) == 0;
-		DRM_INFO("mn86471a_detect: dpcd_ok=%d dpcd=%02x/%02x/%02x\n",
-		    dpcd_ok, amdgpu_dig_connector->dpcd[0],
-		    amdgpu_dig_connector->dpcd[1],
-		    amdgpu_dig_connector->dpcd[2]);
-	}
+	dpcd_ok = amdgpu_connector->ddc_bus != NULL &&
+	    amdgpu_atombios_dp_get_dpcd(amdgpu_connector) == 0;
+	DRM_INFO("mn86471a_detect: dpcd_ok=%d dpcd=%02x/%02x/%02x\n",
+	    dpcd_ok, amdgpu_dig_connector->dpcd[0],
+	    amdgpu_dig_connector->dpcd[1],
+	    amdgpu_dig_connector->dpcd[2]);
 
 	mutex_lock(&mn_bridge->mutex);
 	cq_init(&mn_bridge->cq, 4);
@@ -872,8 +872,16 @@ enum drm_connector_status mn86471a_detect(struct drm_connector *connector,
 
 	if (reg & TMONREG_HPD)
 		return connector_status_connected;
-	else
-		return connector_status_disconnected;
+	/*
+	 * TMONREG_HPD toggles on its own on the PS4 MN86471A bridge. If the
+	 * DP link responded, keep the fixed HDMI output connected so drmfb
+	 * and Xorg still come up instead of losing the console.
+	 */
+	if (dpcd_ok) {
+		DRM_INFO("mn86471a_detect: HPD=0 but DPCD ok, treating as connected\n");
+		return connector_status_connected;
+	}
+	return connector_status_disconnected;
 }
 
 enum drm_mode_status mn86471a_mode_valid(struct drm_connector *connector,

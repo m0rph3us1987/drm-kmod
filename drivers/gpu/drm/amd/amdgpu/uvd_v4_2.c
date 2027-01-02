@@ -312,6 +312,13 @@ static int uvd_v4_2_start(struct amdgpu_device *adev)
 #endif
 	WREG32(mmUVD_LMI_SWAP_CNTL, lmi_swap_cntl);
 	WREG32(mmUVD_MP_SWAP_CNTL, mp_swap_cntl);
+	if (amdgpu_is_liverpool(adev)) {
+		/* Match Orbis FW 12.00 Liverpool UVD LMI/CTX setup */
+		WREG32(0x3d68, 0x3dff);
+		tmp = RREG32_UVD_CTX(0x99);
+		WREG32_UVD_CTX(0x99, tmp & 0xff000000);
+		WREG32_UVD_CTX(0x9a, 0);
+	}
 	/* initialize UVD memory controller */
 	WREG32(mmUVD_LMI_CTRL, 0x203108);
 
@@ -325,10 +332,33 @@ static int uvd_v4_2_start(struct amdgpu_device *adev)
 	WREG32(mmUVD_MPC_SET_ALU, 0);
 	WREG32(mmUVD_MPC_SET_MUX, 0x88);
 
+	if (amdgpu_is_liverpool(adev))
+		WREG32_P(0x3dab, 2, ~2);
+
 	uvd_v4_2_mc_resume(adev);
 
 	tmp = RREG32_UVD_CTX(ixUVD_LMI_CACHE_CTRL);
 	WREG32_UVD_CTX(ixUVD_LMI_CACHE_CTRL, tmp & (~0x10));
+
+	if (amdgpu_is_liverpool(adev)) {
+		uint32_t seg = upper_32_bits(ring->gpu_addr) | (1U << 31);
+
+		/* Match Orbis FW 12.00 pre-reset RBC/ext40 setup */
+		WREG32_P(mmUVD_RBC_RB_CNTL, 0x10000000, ~0x10000000);
+		WREG32(0x3dc0, 0);
+		WREG32(0x3dab, 1);
+		WREG32_P(mmGARLIC_FLUSH_CNTL, 8, ~8);
+		WREG32(mmUVD_LMI_EXT40_ADDR, seg | (0x7 << 16));
+		WREG32(mmUVD_LMI_EXT40_ADDR, seg | (0x10 << 16));
+		WREG32(mmUVD_LMI_EXT40_ADDR, seg | (0x11 << 16));
+		WREG32(mmUVD_RBC_RB_BASE, ring->gpu_addr);
+		WREG32(mmUVD_RBC_RB_WPTR, 0);
+		rb_bufsz = (0x1 << 8) | order_base_2(ring->ring_size);
+		WREG32_P(mmUVD_RBC_RB_CNTL, rb_bufsz, ~0x10001f1f);
+		WREG32(0x3dac, 0x10);
+		WREG32_P(0x3dab, 1, ~1);
+		WREG32_P(mmUVD_VCPU_CNTL, 0, ~(1 << 18));
+	}
 
 	/* enable UMC */
 	WREG32_P(mmUVD_LMI_CTRL2, 0, ~(1 << 8));
@@ -364,6 +394,23 @@ static int uvd_v4_2_start(struct amdgpu_device *adev)
 
 	if (r) {
 		DRM_ERROR("UVD not responding, giving up!!!\n");
+		DRM_ERROR("UVD diag: STATUS=0x%08x VCPU_CNTL=0x%08x SOFT_RESET=0x%08x SRBM_STATUS=0x%08x\n",
+			  RREG32(mmUVD_STATUS), RREG32(mmUVD_VCPU_CNTL),
+			  RREG32(mmUVD_SOFT_RESET), RREG32(mmSRBM_STATUS));
+		DRM_ERROR("UVD diag: CGC_CTRL=0x%08x CGC_GATE=0x%08x LMI_CTRL=0x%08x LMI_CTRL2=0x%08x\n",
+			  RREG32(mmUVD_CGC_CTRL), RREG32(mmUVD_CGC_GATE),
+			  RREG32(mmUVD_LMI_CTRL), RREG32(mmUVD_LMI_CTRL2));
+		DRM_ERROR("UVD diag: LMI_ADDR_EXT=0x%08x LMI_EXT40_ADDR=0x%08x inst_gpu=0x%llx ring_gpu=0x%llx\n",
+			  RREG32(mmUVD_LMI_ADDR_EXT), RREG32(mmUVD_LMI_EXT40_ADDR),
+			  (unsigned long long)adev->uvd.inst->gpu_addr,
+			  (unsigned long long)ring->gpu_addr);
+		DRM_ERROR("UVD diag: CACHE_OFF0=0x%08x CACHE_SZ0=0x%08x LMI_STATUS=0x%08x\n",
+			  RREG32(mmUVD_VCPU_CACHE_OFFSET0), RREG32(mmUVD_VCPU_CACHE_SIZE0),
+			  RREG32(mmUVD_LMI_STATUS));
+		DRM_ERROR("UVD diag: VCLK_CNTL=0x%08x VCLK_STAT=0x%08x DCLK_CNTL=0x%08x DCLK_STAT=0x%08x PG_STAT=0x%08x\n",
+			  RREG32_SMC(ixCG_VCLK_CNTL), RREG32_SMC(ixCG_VCLK_STATUS),
+			  RREG32_SMC(ixCG_DCLK_CNTL), RREG32_SMC(ixCG_DCLK_STATUS),
+			  RREG32_SMC(ixCURRENT_PG_STATUS));
 		return r;
 	}
 
@@ -574,10 +621,17 @@ static void uvd_v4_2_mc_resume(struct amdgpu_device *adev)
 {
 	uint64_t addr;
 	uint32_t size;
+	uint32_t fw_offset = amdgpu_is_liverpool(adev) ? 0 : AMDGPU_UVD_FIRMWARE_OFFSET;
 
+	/*
+	 * Orbis embeds the raw Liverpool UVD microcode starting directly at the
+	 * VCPU vector table (no 256-byte signature prefix), so CACHE_OFFSET0
+	 * must point to the start of the BO payload rather than +256 bytes.
+	 */
 	/* program the VCPU memory controller bits 0-27 */
-	addr = (adev->uvd.inst->gpu_addr + AMDGPU_UVD_FIRMWARE_OFFSET) >> 3;
-	size = AMDGPU_UVD_FIRMWARE_SIZE(adev) >> 3;
+	addr = (adev->uvd.inst->gpu_addr + fw_offset) >> 3;
+	size = (AMDGPU_UVD_FIRMWARE_SIZE(adev) +
+		(AMDGPU_UVD_FIRMWARE_OFFSET - fw_offset)) >> 3;
 	WREG32(mmUVD_VCPU_CACHE_OFFSET0, addr);
 	WREG32(mmUVD_VCPU_CACHE_SIZE0, size);
 

@@ -2797,6 +2797,11 @@ static int amdgpu_device_ip_hw_init_phase2(struct amdgpu_device *adev)
 		if (r) {
 			DRM_ERROR("hw_init of IP block <%s> failed %d\n",
 				  adev->ip_blocks[i].version->funcs->name, r);
+			if (amdgpu_is_liverpool(adev) &&
+			    adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_UVD) {
+				DRM_WARN("ps4-amdgpu: continuing without UVD\n");
+				continue;
+			}
 			return r;
 		}
 		adev->ip_blocks[i].status.hw = true;
